@@ -1,11 +1,11 @@
 """
-IMD Data Puller: a small web app to get IMD gridded rainfall and temperature
-for points, boxes, or catchment boundaries, and download it.
+IMD Data Puller: IMD gridded rainfall and temperature for points, areas, catchments,
+states and districts, with charts, analysis and ready-to-use downloads.
 
-Layout (like a Google Earth Engine app):
-  left   - the control panel: what, when, extras, advanced options, Get the data
-  right  - the map: draw points, boxes or outlines, search places, upload boundaries
-  below  - the results: summary cards, charts, tables and downloads
+The page reads top to bottom in three steps, like SWAT Saathi and Know Your Catchment:
+  ① Your places      - draw, upload a boundary file, type points, or pick a state/district
+  ② What and when    - purpose, variables, period; a live summary; one "Get the data" button
+  ③ Results          - summary cards, charts, analysis and downloads (the page scrolls here)
 
 Run it with:   streamlit run app.py
 """
@@ -13,6 +13,7 @@ Run it with:   streamlit run app.py
 import datetime
 import json
 import os
+import time
 
 import folium
 import numpy as np
@@ -26,8 +27,8 @@ from streamlit_folium import st_folium
 import charts as C
 import imd_tools as T
 
-st.set_page_config(page_title="IMD Data Puller", page_icon="🌧️", layout="wide",
-                   initial_sidebar_state="collapsed")
+st.set_page_config(page_title="IMD Data Puller · IMD rainfall and temperature for any place in India",
+                   page_icon="🌧️", layout="wide", initial_sidebar_state="collapsed")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TODAY = datetime.date.today()
@@ -35,27 +36,69 @@ THIS_YEAR = TODAY.year
 LAST_YEAR = THIS_YEAR - 1 if TODAY.month >= 6 else THIS_YEAR - 2   # latest year IMD has usually published
 NAME_OF = {v: T.VARIABLES[v]["name"] for v in T.VARIABLES}
 INDIA_CENTRE, INDIA_ZOOM = [22.5, 80.5], 5
+PERIODS = ["Last 10 years", "1991 to 2020", "Full record", "Choose dates"]
+PURPOSES = ["⬇️ Just the data", "📊 Data + analysis"]
+ADD_MODES = ["✏️ Draw on the map", "📁 Upload a boundary file", "📍 Type points or a CSV",
+             "🏛️ Pick a state or district"]
+# a few spelling slips in the official file, corrected for display
+NAME_FIXES = {"Arunanchal Pradesh": "Arunachal Pradesh", "Andaman & Nicobar Island": "Andaman & Nicobar Islands",
+              "Dadra & Nagar Havelli and Daman & Diu": "Dadra & Nagar Haveli and Daman & Diu"}
+
 ss = st.session_state
 ss.setdefault("places", [])          # list of {"name", "geojson"}
-ss.setdefault("map_version", 0)      # bump to redraw the map from scratch
+ss.setdefault("map_version", 0)
 ss.setdefault("result", None)
-ss.setdefault("f_vars", ["rain"])
-ss.setdefault("f_pet", False)
-ss.setdefault("f_years_choice", "Last 10 years")
+for k, v in {"f_purpose": PURPOSES[1], "f_rain": True, "f_tmax": False, "f_tmin": False, "f_pet": False,
+             "f_period": PERIODS[0], "add_mode": ADD_MODES[0]}.items():
+    ss.setdefault(k, v)
 
-# --- a cleaner look: hide Streamlit's own menu, header and footer, tighten spacing ---
 st.markdown("""
 <style>
 footer {visibility: hidden; height: 0;}
-header[data-testid="stHeader"] {background: transparent;}
-.block-container {padding-top: 3.6rem; padding-bottom: 2rem; max-width: 1500px;}
+header[data-testid="stHeader"] {background: transparent; pointer-events: none;}
+header[data-testid="stHeader"] * {pointer-events: none;}
+header[data-testid="stHeader"] button, header[data-testid="stHeader"] [role="button"] {pointer-events: auto;}
+.block-container {padding-top: 2.6rem; padding-bottom: 3rem; max-width: 1400px;}
 div[data-testid="stMetric"] {background: rgba(42,120,214,0.07); border: 1px solid rgba(128,140,155,0.28);
-                             border-radius: 10px;
-                             padding: 10px 14px;}
+                             border-radius: 10px; padding: 10px 14px;}
 div[data-testid="stMetricLabel"] p {font-size: 0.85rem; opacity: 0.75;}
-.panel-title {font-size: 0.8rem; letter-spacing: .04em; opacity: 0.65; margin: 0.6rem 0 0.1rem 0;}
+.panel-title {font-size: 0.78rem; letter-spacing: .05em; opacity: 0.65; margin: 0.2rem 0 0.25rem 0;}
 .hint {font-size: 0.92rem; opacity: 0.8; margin-bottom: 0.3rem;}
+.step {font-size: 1.3rem; font-weight: 700; margin: 1.6rem 0 0.6rem 0; display: flex; align-items: center;
+       scroll-margin-top: 4rem;}
+.step-n {display: inline-flex; width: 1.9rem; height: 1.9rem; border-radius: 50%; background: #2a78d6;
+         color: white; align-items: center; justify-content: center; font-size: 1rem; margin-right: 0.6rem;}
+.step-n.done {background: #1baf7a;}
+.step-sub {font-weight: 400; opacity: 0.6; font-size: 0.95rem; margin-left: 0.7rem;}
+.summary {border: 1px solid rgba(235,104,52,0.45); background: rgba(235,104,52,0.08); border-radius: 10px;
+          padding: 0.65rem 0.9rem; font-size: 0.98rem;}
+.summary.ready {border-color: rgba(27,175,122,0.5); background: rgba(27,175,122,0.08);}
+.chips {display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.2rem 0;}
+.chip {border: 1px solid rgba(128,140,155,0.35); border-radius: 999px; padding: 0.15rem 0.65rem; font-size: 0.85rem;}
 </style>""", unsafe_allow_html=True)
+
+
+def step_title(n, text, sub="", done=False, anchor=None):
+    st.markdown(f"<div class='step' id='{anchor or 'step-' + str(n)}'><span class='step-n{' done' if done else ''}'>"
+                f"{'✓' if done else n}</span>{text}"
+                + (f"<span class='step-sub'>{sub}</span>" if sub else "") + "</div>", unsafe_allow_html=True)
+
+
+def scroll_to(anchor):
+    st.html(f"""<script>setTimeout(() => {{ const el = document.getElementById("{anchor}");
+              if (el) el.scrollIntoView({{behavior: "smooth", block: "start"}}); }}, 400);</script>""",
+            unsafe_allow_javascript=True)
+
+
+@st.cache_resource(show_spinner=False)
+def admin_units():
+    """Survey of India state and district boundaries (via NWIC), simplified to about 500 m."""
+    import geopandas as gpd
+    d = gpd.read_parquet(os.path.join(HERE, "india_districts.parquet"))
+    s = gpd.read_parquet(os.path.join(HERE, "india_states.parquet"))
+    for g in (d, s):
+        g["State"] = g["State"].replace(NAME_FIXES)
+    return s, d
 
 
 # ---------------------------------------------------------------------------
@@ -141,12 +184,8 @@ def add_place(name, geom):
 
 
 def refresh_map_area():
-    """Redraw just the map area; fall back to the whole page if that isn't possible."""
-    from streamlit.errors import StreamlitInvalidLayoutContextError
-    try:
-        st.rerun(scope="fragment")
-    except StreamlitInvalidLayoutContextError:
-        st.rerun()
+    """Places changed: redraw the page, so step ② and its summary see the new places."""
+    st.rerun()
 
 
 def next_name(kind):
@@ -171,21 +210,20 @@ def cells_geojson(sites, var):
     return {"type": "FeatureCollection", "features": feats}
 
 
-if ss.pop("just_pulled", False):
-    st.toast("Your data is ready. Download it from the box under **Get the data**, "
-             "or scroll down for charts and tables.", icon="✅", duration="long")
-
 
 # ---------------------------------------------------------------------------
 # "Try an example" (applied before the widgets are drawn)
 # ---------------------------------------------------------------------------
 if ss.pop("load_example", False):
     ss.places = []
+    _, _d = admin_units()
+    row = _d[(_d.State == "Karnataka") & (_d.District == "Dakshina Kannada")]
+    if len(row):
+        add_place("Dakshina Kannada", row.geometry.iloc[0])
     add_place("Mangaluru", Point(74.856, 12.914))
-    add_place("Upper Netravati area", box(75.20, 12.55, 75.75, 13.05))
-    ss["f_vars"] = ["rain", "tmax", "tmin"]
-    ss["f_pet"] = True
-    ss["f_years_choice"] = "Last 10 years"
+    ss.f_purpose, ss.f_rain, ss.f_tmax, ss.f_tmin, ss.f_pet = PURPOSES[1], True, True, True, True
+    ss.f_period = "Last 10 years"
+    ss.add_mode = ADD_MODES[3]
 
 
 # ---------------------------------------------------------------------------
@@ -194,10 +232,11 @@ if ss.pop("load_example", False):
 head_l, head_r = st.columns([3, 1])
 head_l.markdown("## 🌧️ IMD Data Puller")
 head_l.markdown("<div class='hint'>Daily gridded rainfall and temperature from the India Meteorological "
-                "Department, for points, boxes or your own catchments, with charts and ready-to-use "
-                "downloads.</div>", unsafe_allow_html=True)
+                "Department, for points, areas, catchments, states or districts, with charts, analysis and "
+                "ready-to-use downloads. Three steps: <b>① where</b>, <b>② what and when</b>, "
+                "<b>③ results</b>.</div>", unsafe_allow_html=True)
 if head_r.button("✨ Try an example", width="stretch",
-                 help="Loads a sample point and area near Mangaluru, with the last 10 years."):
+                 help="Loads Dakshina Kannada district and Mangaluru, with the last 10 years."):
     ss.load_example = True
     st.rerun()
 THEMES = {"☀️ Light": "Light", "🌙 Dark": "Dark", "💻 System": "System"}
@@ -232,86 +271,13 @@ if choice and choice != ss.get("theme_applied"):
     }})();
     </script>""", unsafe_allow_javascript=True)
 
-panel, mapcol = st.columns([1, 2.6], gap="medium")
+
 data_dir_default = os.environ.get("IMD_DATA_DIR", "imd-data")
 backup_dir = os.environ.get("IMD_BACKUP_DIR") or None
 
 
 # ---------------------------------------------------------------------------
-# Left: the control panel (a form, so nothing reloads until you press the button)
-# ---------------------------------------------------------------------------
-with panel:
-    with st.form("controls", border=True):
-        st.markdown("<div class='panel-title'>1 · WHAT</div>", unsafe_allow_html=True)
-        variables = st.multiselect("Variables", list(T.VARIABLES),
-                                   format_func=NAME_OF.get, key="f_vars", label_visibility="collapsed",
-                                   placeholder="Choose variables")
-        add_pet = st.checkbox("Add potential evaporation (Hargreaves)", key="f_pet",
-                              help="An estimate of how much water the air could evaporate each day, from "
-                                   "maximum and minimum temperature. Both are pulled automatically.")
-
-        st.markdown("<div class='panel-title'>2 · WHEN</div>", unsafe_allow_html=True)
-        years_choice = st.radio("Period", ["1991 to 2020", "Last 10 years", "Full record", "Choose dates"],
-                                horizontal=True, key="f_years_choice", label_visibility="collapsed")
-        picked = st.date_input("Dates (used with 'Choose dates')",
-                               value=(datetime.date(LAST_YEAR, 6, 1), datetime.date(LAST_YEAR, 9, 30)),
-                               min_value=datetime.date(1901, 1, 1), max_value=TODAY,
-                               format="DD/MM/YYYY", key="f_dates",
-                               help="Click the box to open the calendar, then click the first day and the "
-                                    "last day. You can also type dates as dd/mm/yyyy.")
-        st.caption("Rainfall starts on 01/01/1901, temperature on 01/01/1951. A year's data appears a "
-                   "few months after it ends.")
-
-        st.markdown("<div class='panel-title'>3 · EXTRA OUTPUTS</div>", unsafe_allow_html=True)
-        keep_cells = st.checkbox("Daily values of every grid cell (CSV)", key="f_cells",
-                                 help="Each grid cell's values before averaging, one column per cell.")
-        keep_grid = st.checkbox("Cut-out grid (NetCDF)", key="f_grid",
-                                help="The grid around your places, for GIS or Python.")
-
-        with st.expander("Advanced options"):
-            shift_label = st.selectbox(
-                "Rainfall dates", list(T.DATE_SHIFT_TEXT.values()), index=0, key="f_shift",
-                help="Only for matching rainfall day by day with streamflow or other records. IMD's rain "
-                     "day runs from 8:30 am to 8:30 am; if your other data files the same day under a "
-                     "different date, move rainfall by one day. Most users leave this alone.")
-            add_dsr = st.checkbox("Add a 'Days since rain' column", key="f_dsr",
-                                  help="Days since the last rainy day. Handy for picking dry-weather "
-                                       "(recession) periods.")
-            dsr_mm = st.number_input("A day counts as rainy from (mm)", min_value=0.1, value=1.0,
-                                     step=0.5, key="f_dsr_mm")
-            data_dir = st.text_input("Data folder", value=data_dir_default, key="f_data_dir",
-                                     help="Where downloaded IMD files are kept and reused. Change it only "
-                                          "to reuse IMD files you already have on this computer.")
-        submitted = st.form_submit_button("Get the data", type="primary", width="stretch")
-
-    if ss.result:
-        res_ = ss.result["res"]
-        period_ = f"{res_.start_date:%d-%m-%Y} to {res_.end_date:%d-%m-%Y}"
-        with st.container(border=True):
-            st.markdown(f"**✅ Your data is ready**  \n{len(res_.sites)} place(s), "
-                        f"{res_.start_date:%d/%m/%Y} to {res_.end_date:%d/%m/%Y}")
-            st.download_button("⬇️ Download everything (zip of CSV files)", ss.result["zip"],
-                               file_name=f"IMD data {period_}.zip", mime="application/zip",
-                               type="primary", width="stretch", key="panel_zip")
-            if ss.result["excel"] is None:
-                if st.button("Make the Excel workbook", width="stretch", key="panel_make_excel"):
-                    with st.spinner("Making the Excel workbook"):
-                        ss.result["excel"] = T.build_excel(res_, ss.result["tables"])
-            if ss.result["excel"] is not None:
-                st.download_button("⬇️ Download the Excel workbook", ss.result["excel"],
-                                   file_name=f"IMD data {period_}.xlsx", width="stretch", key="panel_excel",
-                                   mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-            st.markdown("[📊 See charts, tables and reports below ↓](#results)")
-
-    saved = saved_counts(data_dir, backup_dir)
-    st.caption("Years saved on this server: " +
-               ", ".join(f"{NAME_OF[v].lower()} {n}" for v, n in saved.items()))
-
-rain_shift = {v: k for k, v in T.DATE_SHIFT_TEXT.items()}[shift_label]
-
-
-# ---------------------------------------------------------------------------
-# Right: the map and the list of places (a fragment: map clicks redraw only this part)
+# ① Your places
 # ---------------------------------------------------------------------------
 def build_map(sites, grid_var, base):
     india, grids = india_layers()
@@ -436,39 +402,46 @@ def points_panel():
             st.error(f"Could not read the points: {err}")
 
 
-ADD_MODES = ["✏️ Draw on the map", "📁 Upload a boundary file", "📍 Type points or load a CSV"]
+
+def admin_panel():
+    """Pick a whole state, or one or more districts of a state."""
+    states, districts = admin_units()
+    st.caption("Official Survey of India boundaries (via the National Water Informatics Centre). Pick a "
+               "state, then leave the districts empty for the whole state, or choose one or more districts.")
+    a, b = st.columns([1, 2])
+    state = a.selectbox("State or union territory", sorted(states.State), index=None,
+                        placeholder="Choose a state", key="adm_state")
+    names = sorted(districts[districts.State == state].District) if state else []
+    picked = b.multiselect("Districts (leave empty for the whole state)", names, key="adm_districts",
+                           disabled=not state, placeholder="All of the state" if state else "Choose a state first")
+    if st.button("Add to my places", type="primary", disabled=not state):
+        if picked:
+            rows = districts[(districts.State == state) & (districts.District.isin(picked))]
+            for r in rows.itertuples(index=False):
+                add_place(r.District, r.geometry)
+            ss.flash = f"Added {len(rows)} district(s) of {state}."
+        else:
+            add_place(state, states[states.State == state].geometry.iloc[0])
+            ss.flash = f"Added the whole of {state}."
+        refresh_map_area()
 
 
 @st.fragment
-def map_section():
-    sites = current_sites()
-    # How to add places: shown ABOVE the map so nobody misses the upload option
-    st.markdown("<div class='panel-title'>WHERE · choose how to add places</div>", unsafe_allow_html=True)
-    if "add_mode" not in ss:
-        ss.add_mode = ADD_MODES[0]
-    if ss.get("flash"):
-        st.success("✅ " + ss.pop("flash"))
-    mode = st.segmented_control("How to add places", ADD_MODES, key="add_mode", width="stretch",
-                                label_visibility="collapsed") or ADD_MODES[0]
-    if mode == ADD_MODES[1]:
-        with st.container(border=True):
-            upload_panel()
-    elif mode == ADD_MODES[2]:
-        with st.container(border=True):
-            points_panel()
-    t1, t2 = st.columns([1, 1.3])
-    grid_label = t1.radio("Grid", ["Rainfall grid (0.25°)", "Temperature grid (1°)"], horizontal=True,
-                          key="grid_choice", label_visibility="collapsed")
-    bases = ["Light map", "Dark map", "Street map", "Satellite"]
-    if "base_choice" not in ss:
-        ss.base_choice = "Dark map" if dark_mode() else "Light map"
-    base = t2.radio("Base map", bases, horizontal=True, key="base_choice", label_visibility="collapsed")
-    grid_var = "rain" if grid_label.startswith("Rain") else "tmax"
-    if mode == ADD_MODES[0]:
-        st.markdown("<div class='hint'>Use the tools on the map's left edge: 📍 a point, ▭ a box, or "
-                    "⬠ draw your catchment's outline. Search a place with 🔍. To upload a shapefile "
-                    "or a list of points, pick an option above the map.</div>", unsafe_allow_html=True)
-    out = st_folium(build_map(sites, grid_var, base), key=f"map_{ss.map_version}", height=560,
+def map_and_settings(sites):
+    """The map, with its display settings tucked into a small menu (changes redraw only the map)."""
+    m1, m2 = st.columns([4, 1])
+    if sites:
+        m1.markdown("<div class='hint'>Blue squares: the IMD cells that will be used, darker where more of the "
+                    "cell is inside your place.</div>", unsafe_allow_html=True)
+    with m2.popover("⚙️ Map settings", width="stretch"):
+        grid_label = st.radio("IMD grid to show", ["Rainfall grid (0.25°)", "Temperature grid (1°)"],
+                              key="grid_choice")
+        bases = ["Light map", "Dark map", "Street map", "Satellite"]
+        if "base_choice" not in ss:
+            ss.base_choice = "Dark map" if dark_mode() else "Light map"
+        base = st.radio("Base map", bases, key="base_choice")
+    grid_var = "rain" if ss.get("grid_choice", "Rain").startswith("Rain") else "tmax"
+    out = st_folium(build_map(sites, grid_var, ss.base_choice), key=f"map_{ss.map_version}", height=520,
                     use_container_width=True, returned_objects=["last_active_drawing"])
     drawing = (out or {}).get("last_active_drawing")
     if drawing and drawing.get("geometry"):
@@ -482,11 +455,17 @@ def map_section():
                 add_place(next_name("Box"), geom)
             else:
                 add_place(next_name("Area"), shapely.make_valid(geom))
+            ss.flash = "Added the place you drew."
             refresh_map_area()
 
-    # --- the places chosen so far ---
-    if sites:
-        st.markdown(f"**Places ({len(sites)})** · rename by typing in the Name column, tick Remove to drop one")
+
+def places_strip(sites):
+    """The places chosen so far, as small labels, with an editor tucked in a fold."""
+    names = "".join(f"<span class='chip'>{'📍' if s.is_point else '⬠'} {s.name}</span>" for s in sites[:30])
+    more = f"<span class='chip'>+ {len(sites) - 30} more</span>" if len(sites) > 30 else ""
+    st.markdown(f"<div class='chips'><b style='margin-right:0.3rem'>{len(sites)} place(s) ready:</b>"
+                f"{names}{more}</div>", unsafe_allow_html=True)
+    with st.expander("Rename or remove places"):
         table = pd.DataFrame({
             "Name": [s.name for s in sites],
             "Type": ["Point" if s.is_point else "Area" for s in sites],
@@ -497,13 +476,10 @@ def map_section():
         edited = st.data_editor(table, key=f"places_{ss.map_version}", hide_index=True, width="stretch",
                                 disabled=["Type", "Latitude", "Longitude", "Area (km²)"],
                                 height=min(320, 38 + 35 * len(sites)))
-        a, b = st.columns([1, 1])
-        if a.button("Apply changes to the list", width="stretch"):
-            keep = []
-            for p, (_, row) in zip(ss.places, edited.iterrows()):
-                if not row["Remove"]:
-                    keep.append({"name": str(row["Name"]).strip() or p["name"], "geojson": p["geojson"]})
-            ss.places = keep
+        a, b = st.columns(2)
+        if a.button("Apply changes", width="stretch"):
+            ss.places = [{"name": str(row["Name"]).strip() or p["name"], "geojson": p["geojson"]}
+                         for p, (_, row) in zip(ss.places, edited.iterrows()) if not row["Remove"]]
             ss.map_version += 1
             refresh_map_area()
         if b.button("Clear all places", width="stretch"):
@@ -511,86 +487,185 @@ def map_section():
             ss.map_version += 1
             refresh_map_area()
 
-    # --- other ways to add places ---
 
-
-with mapcol:
-    map_section()
-
-
-# ---------------------------------------------------------------------------
-# Get the data (runs only when the form's button is pressed)
-# ---------------------------------------------------------------------------
-if years_choice == "1991 to 2020":
-    start_year, end_year = 1991, 2020
-elif years_choice == "Last 10 years":
-    start_year, end_year = LAST_YEAR - 9, LAST_YEAR
-elif years_choice == "Full record":
-    need_first = [T.VARIABLES[v]["first_year"] for v in (set(variables) | ({"tmax", "tmin"} if add_pet else set()))]
-    start_year, end_year = (max(need_first) if need_first else 1901), LAST_YEAR
+sites = current_sites()
+step_title(1, "Your places", "choose one way to add them; add as many as you like", done=bool(sites))
+if ss.get("flash"):
+    st.success("✅ " + ss.pop("flash"))
+mode = st.segmented_control("How to add places", ADD_MODES, key="add_mode", width="stretch",
+                            label_visibility="collapsed") or ADD_MODES[0]
+if mode == ADD_MODES[0]:
+    st.markdown("<div class='hint'>Use the tools on the map's left edge: 📍 a point, ▭ a box, or ⬠ your "
+                "catchment's outline. Search a place with 🔍. Coordinates under the mouse show at the bottom "
+                "left.</div>", unsafe_allow_html=True)
 else:
-    start_year = end_year = None
-date_problem = None
-if years_choice == "Choose dates":
+    with st.container(border=True):
+        {ADD_MODES[1]: upload_panel, ADD_MODES[2]: points_panel, ADD_MODES[3]: admin_panel}[mode]()
+map_and_settings(sites)
+if sites:
+    places_strip(sites)
+
+
+# ---------------------------------------------------------------------------
+# ② What and when  (a fragment: changing a choice redraws only this step, not the map)
+# ---------------------------------------------------------------------------
+def period_dates(choice, variables, picked):
+    """First and last day for the chosen period, or (None, None, message)."""
+    if choice == "1991 to 2020":
+        return datetime.date(1991, 1, 1), datetime.date(2020, 12, 31), None
+    if choice == "Last 10 years":
+        return datetime.date(LAST_YEAR - 9, 1, 1), datetime.date(LAST_YEAR, 12, 31), None
+    if choice == "Full record":
+        first = max([T.VARIABLES[v]["first_year"] for v in variables] or [1901])
+        return datetime.date(first, 1, 1), datetime.date(LAST_YEAR, 12, 31), None
     if isinstance(picked, (tuple, list)) and len(picked) == 2:
-        start_date, end_date = picked
-        start_year, end_year = start_date.year, end_date.year
-    else:
-        date_problem = "Pick both a first and a last day on the calendar."
-        start_date = end_date = None
-else:
-    start_date, end_date = datetime.date(start_year, 1, 1), datetime.date(end_year, 12, 31)
+        return picked[0], picked[1], None
+    return None, None, "Pick both a first and a last day on the calendar."
 
-if submitted:
+
+@st.fragment
+def what_and_when():
     sites = current_sites()
+    step_title(2, "What and when", "your choices, then one button")
+    c1, c2, c3 = st.columns([1, 1, 1.25], gap="large")
+    with c1:
+        st.markdown("<div class='panel-title'>PURPOSE</div>", unsafe_allow_html=True)
+        purpose = st.radio("Purpose", PURPOSES, key="f_purpose", label_visibility="collapsed",
+                           captions=["Daily data with monthly and yearly summaries. Fastest.",
+                                     "Adds rain indices, trends, design rainfall, drought index and a report."])
+    with c2:
+        st.markdown("<div class='panel-title'>VARIABLES</div>", unsafe_allow_html=True)
+        rain = st.checkbox("Rainfall (0.25°, from 1901)", key="f_rain")
+        tmax = st.checkbox("Maximum temperature (1°, from 1951)", key="f_tmax")
+        tmin = st.checkbox("Minimum temperature (1°, from 1951)", key="f_tmin")
+        pet = st.checkbox("Potential evaporation (Hargreaves)", key="f_pet",
+                          help="Estimated from maximum and minimum temperature; both are pulled automatically.")
+    with c3:
+        st.markdown("<div class='panel-title'>PERIOD</div>", unsafe_allow_html=True)
+        period = st.segmented_control("Period", PERIODS, key="f_period", label_visibility="collapsed",
+                                      width="stretch") or PERIODS[0]
+        picked = None
+        if period == "Choose dates":
+            picked = st.date_input("Dates", value=(datetime.date(LAST_YEAR, 6, 1), datetime.date(LAST_YEAR, 9, 30)),
+                                   min_value=datetime.date(1901, 1, 1), max_value=TODAY, format="DD/MM/YYYY",
+                                   key="f_dates", help="Click to open the calendar, then click the first and the "
+                                                       "last day. You can also type dd/mm/yyyy.")
+        st.caption("Rainfall starts on 01/01/1901, temperature on 01/01/1951. A year appears a few months "
+                   "after it ends.")
+
+    with st.expander("More options: extra files and advanced settings"):
+        o1, o2 = st.columns(2)
+        with o1:
+            keep_cells = st.checkbox("Daily values of every grid cell (CSV)", key="f_cells",
+                                     help="Each grid cell's values before averaging, one column per cell.")
+            keep_grid = st.checkbox("Cut-out grid (NetCDF)", key="f_grid",
+                                    help="The grid around your places, for GIS or Python.")
+            data_dir = st.text_input("Data folder", value=data_dir_default, key="f_data_dir",
+                                     help="Where downloaded IMD files are kept and reused. Change it only to reuse "
+                                          "IMD files you already have on this computer.")
+        with o2:
+            shift_label = st.selectbox(
+                "Rainfall dates", list(T.DATE_SHIFT_TEXT.values()), index=0, key="f_shift",
+                help="Only for matching rainfall day by day with streamflow or other records. IMD's rain day runs "
+                     "from 8:30 am to 8:30 am; most users leave this alone.")
+            add_dsr = st.checkbox("Add a 'Days since rain' column", key="f_dsr",
+                                  help="Days since the last rainy day, for picking dry-weather (recession) periods.")
+            dsr_mm = st.number_input("A day counts as rainy from (mm)", min_value=0.1, value=1.0, step=0.5,
+                                     key="f_dsr_mm", disabled=not add_dsr)
+
+    variables = [v for v, on in (("rain", rain), ("tmax", tmax), ("tmin", tmin)) if on]
+    need = sorted(set(variables) | ({"tmax", "tmin"} if pet else set()))
+    start, end, date_problem = period_dates(period, need, picked)
+
+    # what is still missing, in the order a person would fix it
     problems = []
     if not sites:
-        problems.append("Add at least one place on the map first.")
-    if not variables and not add_pet:
-        problems.append("Choose at least one variable.")
+        problems.append("add at least one place in step ①")
+    if not need:
+        problems.append("tick at least one variable")
     if date_problem:
-        problems.append(date_problem)
-    elif start_date > end_date:
-        problems.append("The first day is after the last day.")
+        problems.append(date_problem[0].lower() + date_problem[1:].rstrip("."))
+    elif start and end and start > end:
+        problems.append("make the first day come before the last day")
     if add_dsr and "rain" not in variables:
-        problems.append("'Days since rain' needs Rainfall to be one of the variables.")
+        problems.append("tick Rainfall for 'Days since rain'")
     outside = T.check_inside_india(sites) if sites else []
     if outside:
-        problems.append("These are outside IMD's India grid: " + ", ".join(outside))
+        problems.append("remove places outside India: " + ", ".join(outside))
+
     if problems:
-        for p in problems:
-            st.warning(p)
+        st.markdown("<div class='summary'>To continue, " + "; ".join(problems) + ".</div>", unsafe_allow_html=True)
     else:
-        need = sorted(set(variables) | ({"tmax", "tmin"} if add_pet else set()))
-        n_files, secs = files_to_download(need, range(start_year, end_year + 1), data_dir, backup_dir)
-        first_msg = (f"Downloading {n_files} yearly file(s) from IMD, {nice_time(secs)}. "
-                     "They are saved for next time." if n_files else "All files are already saved. Reading them.")
+        n_files, secs = files_to_download(need, range(start.year, end.year + 1), data_dir, backup_dir)
+        what = ", ".join(NAME_OF[v].lower() for v in variables) + (" + evaporation" if pet else "")
+        dl = (f"{n_files} yearly file(s) to download from IMD, {nice_time(secs)}" if n_files
+              else "all files already saved, so it's quick")
+        st.markdown(f"<div class='summary ready'><b>Ready:</b> {len(sites)} place(s) · {what} · "
+                    f"{start:%d/%m/%Y} to {end:%d/%m/%Y} · {purpose.split(' ', 1)[1].lower()} · {dl}.</div>",
+                    unsafe_allow_html=True)
         if n_files > 40:
-            st.warning(f"This is a large download ({n_files} yearly files, {nice_time(secs)}). On the free "
-                       "online version it may run out of time or space; if it fails, try fewer years at a "
-                       "time, or run the app on your own computer (see the README).")
-        bar = st.progress(0.0, text=first_msg)
-        try:
-            res = T.pull_data(sites, variables, start_year, end_year, data_dir,
-                              add_pet=add_pet, keep_cell_values=keep_cells, keep_grid=keep_grid,
-                              rain_shift=rain_shift, days_since_rain_mm=dsr_mm if add_dsr else None,
-                              backup_dir=backup_dir, start_date=start_date, end_date=end_date,
-                              progress=lambda f, msg: bar.progress(min(max(f, 0.0), 1.0),
-                                                                   text=f"{msg}  ({first_msg})" if n_files else msg))
-            bar.progress(1.0, text="Working out summaries and packing the files")
-            tables = T.all_tables(res)
-            ss.result = {"res": res, "tables": tables, "zip": T.build_zip(res, tables), "excel": None}
-            saved_counts.clear()
-            bar.empty()
-            ss.just_pulled = True
-            st.rerun()
-        except Exception as err:
-            bar.empty()
-            st.error(f"Something went wrong: {err}")
+            st.warning(f"This is a large download ({n_files} yearly files). On the free online version it may run "
+                       "out of time or space; if it fails, try fewer years, or run the app on your own computer.")
+    b1, b2 = st.columns([1, 2])
+    go = b1.button("Get the data", type="primary", width="stretch", disabled=bool(problems))
+    if ss.result:
+        b2.markdown("<div class='hint' style='padding-top:0.45rem'>Results from your last run are in step ③ below. "
+                    "Pressing the button again replaces them.</div>", unsafe_allow_html=True)
+    if go:
+        run_pull(sites, variables, pet, start, end, purpose == PURPOSES[1], data_dir, keep_cells, keep_grid,
+                 {v: k for k, v in T.DATE_SHIFT_TEXT.items()}[shift_label], dsr_mm if add_dsr else None)
+
+
+class Progress:
+    """A progress bar in three stages, with the stage, percent done and time left."""
+    STAGES = [("Getting and reading IMD files", 0.80), ("Working out summaries and analysis", 0.15),
+              ("Packing your files", 0.05)]
+
+    def __init__(self):
+        self.bar = st.progress(0.0, text="Starting")
+        self.t0 = time.time()
+
+    def update(self, stage, frac, message=""):
+        before = sum(w for _, w in self.STAGES[:stage])
+        f = min(max(before + self.STAGES[stage][1] * frac, 0.0), 1.0)
+        elapsed = time.time() - self.t0
+        left = elapsed * (1 - f) / f if f > 0.03 else None
+        left_txt = ("almost done" if f > 0.98 or (left is not None and left < 3) else
+                    f"{nice_time(left)} left" if left is not None else "working out the time left")
+        name = self.STAGES[stage][0]
+        self.bar.progress(f, text=f"Step {stage + 1} of {len(self.STAGES)} · {name}"
+                                  + (f": {message}" if message else "") + f" · **{f * 100:.0f}%** · {left_txt}")
+
+    def done(self):
+        self.bar.empty()
+
+
+def run_pull(sites, variables, pet, start, end, analysis, data_dir, keep_cells, keep_grid, shift, dsr):
+    prog = Progress()
+    try:
+        res = T.pull_data(sites, variables, start.year, end.year, data_dir, add_pet=pet,
+                          keep_cell_values=keep_cells, keep_grid=keep_grid, rain_shift=shift,
+                          days_since_rain_mm=dsr, backup_dir=backup_dir, start_date=start, end_date=end,
+                          progress=lambda f, msg: prog.update(0, f, msg[0].lower() + msg[1:] if msg else ""))
+        prog.update(1, 0.1)
+        tables = T.all_tables(res, analysis=analysis)
+        prog.update(2, 0.2)
+        ss.result = {"res": res, "tables": tables, "zip": T.build_zip(res, tables), "excel": None,
+                     "analysis": analysis, "took": time.time() - prog.t0}
+        saved_counts.clear()
+        prog.done()
+        ss.scroll_results = True
+        st.rerun()
+    except Exception as err:
+        prog.done()
+        st.error(f"Something went wrong: {err}")
+
+
+what_and_when()
 
 
 # ---------------------------------------------------------------------------
-# Results
+# ③ Results
 # ---------------------------------------------------------------------------
 def show_table(df, **kw):
     st.dataframe(df, hide_index=True, width="stretch", **kw)
@@ -656,7 +731,8 @@ def summary_cards(res, tables, site):
         unit = "mm" if main == rain else "°C"
         verdict = "clear trend" if r0["Clear trend? (p below 0.05)"].startswith("Yes") else "no clear trend"
         cards.append(("Trend per decade", f"{r0['Change per decade']:+.1f} {unit}",
-                      f"{verdict.capitalize()} (Mann-Kendall p = {r0['p-value']:.2f})."))
+                      f"{verdict.capitalize()} (Mann-Kendall " +
+                      ("p < 0.001" if r0['p-value'] < 0.001 else f"p = {r0['p-value']:.3f}") + ")."))
     else:
         cards.append(("Trend per decade", "–", "Needs at least 8 complete years."))
     cols = st.columns(len(cards))
@@ -901,11 +977,26 @@ def cell_map_tab(res, site_names):
 def results_section():
     res, tables = ss.result["res"], ss.result["tables"]
     site_names = [s.name for s in res.sites]
-    st.divider()
-    st.subheader("Results", anchor="results")
-    st.caption(f"{len(res.sites)} site(s), {res.start_date:%d/%m/%Y} to {res.end_date:%d/%m/%Y}. "
-               "These are for the settings used when you last pressed the button.")
+    step_title(3, "Results", "explore, check and download", done=True)
+    took = ss.result.get("took")
+    st.markdown(f"<div class='hint'>{len(res.sites)} place(s), {res.start_date:%d/%m/%Y} to "
+                f"{res.end_date:%d/%m/%Y}" + (f", ready in {nice_time(took)}" if took else "") +
+                ". These are for the choices made when you last pressed the button. "
+                "<a href='#step-2'>↑ Change your choices</a></div>", unsafe_allow_html=True)
     downloads_box(res, tables)
+    if not ss.result.get("analysis", True):
+        a1, a2 = st.columns([1, 2.2])
+        if a1.button("📊 Add the analysis", width="stretch",
+                     help="Rain indices are already included. This adds trends, design rainfall and the drought "
+                          "index, without downloading anything again."):
+            with st.spinner("Working out trends, design rainfall and the drought index"):
+                tables = T.all_tables(res, analysis=True)
+                ss.result.update({"tables": tables, "zip": T.build_zip(res, tables), "excel": None,
+                                  "analysis": True})
+            st.rerun()
+        a2.markdown("<div class='hint' style='padding-top:0.45rem'>You chose <b>Just the data</b>. Trends, design "
+                    "rainfall and the drought index can be added now, without downloading again.</div>",
+                    unsafe_allow_html=True)
     if res.problems:
         with st.expander(f"⚠️ {len(res.problems)} problem(s) getting data", expanded=True):
             for p in res.problems:
@@ -916,11 +1007,16 @@ def results_section():
                 st.write("• " + n)
 
     # Only the chosen section is drawn (tabs would draw every chart at once).
-    sections = ["Overview", "Charts", "Rain indices", "Trends", "Design rainfall", "Drought index",
-                "Map of grid cells", "Report"]
+    if ss.result.get("analysis", True):
+        sections = ["Overview", "Charts", "Rain indices", "Trends", "Design rainfall", "Drought index",
+                    "Map of grid cells", "Report"]
+    else:
+        sections = ["Overview", "Charts", "Rain indices", "Map of grid cells", "Report"]
+    if ss.get("section") not in sections:
+        ss.section = "Overview"
     if len(res.sites) > 1:
         sections.insert(2, "Compare sites")
-    section = st.segmented_control("Show", sections, default="Overview", key="section",
+    section = st.segmented_control("Show", sections, key="section",
                                    label_visibility="collapsed") or "Overview"
     if section == "Overview":
         overview_tab(res, tables, site_names)
@@ -944,9 +1040,14 @@ def results_section():
 
 if ss.result:
     results_section()
+    if ss.pop("scroll_results", False):
+        scroll_to("step-3")
+else:
+    step_title(3, "Results", "appear here after you press Get the data")
 
 st.divider()
 st.caption("Data: India Meteorological Department (IMD), Pune. Rainfall 0.25° (Pai et al., 2014); "
            "temperature 1° (Srivastava et al., 2009). Please cite IMD when you use it. "
-           "The dark outline is India's boundary from the India country boundary shapefile, simplified "
-           "for the web; background map tiles come from third parties and may draw borders differently.")
+           "The dark outline is India's boundary from the India country boundary shapefile; state and district "
+           "boundaries are from the Survey of India via the National Water Informatics Centre (NWIC). All are "
+           "simplified for the web. Background map tiles come from third parties and may draw borders differently.")

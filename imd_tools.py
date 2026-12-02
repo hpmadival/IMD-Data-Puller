@@ -1056,8 +1056,11 @@ Dates
 """
 
 
-def all_tables(res):
-    """Work out every summary table once, for the screen and for the downloads."""
+def all_tables(res, analysis=True):
+    """Work out every summary table once, for the screen and for the downloads.
+
+    analysis=False skips the slower extras (trends, design rainfall, drought index),
+    for people who only want the data."""
     import analysis as A
     monthly, yearly, indices, means = [], [], [], []
     design, maxima, spis, droughts = [], [], [], []
@@ -1068,7 +1071,7 @@ def all_tables(res):
         ri = rain_indices(df)
         if len(ri):
             ri.insert(0, "Site", s.name); indices.append(ri)
-        if VARIABLES["rain"]["column"] in df:
+        if analysis and VARIABLES["rain"]["column"] in df:
             dr, _ = A.design_rainfall(df)
             if len(dr):
                 dr.insert(0, "Site", s.name); design.append(dr)
@@ -1093,7 +1096,7 @@ def all_tables(res):
         "Monthly summary": pd.concat(monthly, ignore_index=True),
         "Yearly summary": pd.concat(yearly, ignore_index=True),
         "Rain indices": pd.concat(indices, ignore_index=True) if indices else pd.DataFrame(),
-        "Trends": trend_table(res),
+        "Trends": trend_table(res) if analysis else pd.DataFrame(),
         "Grid cells used": res.cells.round(5) if res.cells is not None else pd.DataFrame(),
         "Long-term value per grid cell": pd.concat(means, ignore_index=True) if means else pd.DataFrame(),
         "Design rainfall": pd.concat(design, ignore_index=True) if design else pd.DataFrame(),

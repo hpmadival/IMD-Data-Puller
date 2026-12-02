@@ -11,6 +11,9 @@ as ready-to-use files.
 - **Rainfall** (0.25° grid, from 1901), **maximum and minimum temperature** (1° grid, from 1951)
 - **Potential evaporation** (Hargreaves method, worked out from the two temperatures)
 - **Area-weighted catchment averages:** a grid cell half inside the boundary counts half
+- **States and districts:** pick any state or district from official Survey of India boundaries, no
+  shapefile needed
+- **Just the data, or data + analysis:** choose the fast route when you only need the files
 - **Many catchments at once:** upload one shapefile and every shape gets its own series
 - **Monthly and yearly summaries**, including June to September monsoon rainfall
 - **Coverage checks:** how many grid cells were used and how much of the area has data
@@ -49,6 +52,7 @@ Downloaded IMD files are saved in a data folder and reused, so each year is down
 | `analysis.py` | Design rainfall (return periods) and the drought index (SPI) |
 | `report.py` | The "Explain my catchment" Word report |
 | `india_boundary.geojson` | India's boundary for the map (simplified from the India country boundary shapefile) |
+| `india_states.parquet`, `india_districts.parquet` | State and district boundaries (Survey of India via NWIC), simplified to about 500 m |
 | `.streamlit/config.toml` | The app's colours for light and dark mode, and its font |
 | `requirements.txt` | The Python packages needed |
 
@@ -77,38 +81,46 @@ and are reused next time, so each year is downloaded only once.
 
 ## How to use it
 
-The screen works like a Google Earth Engine app: the control panel on the left, the map on the right,
-and the results below.
-
-1. **Choose places.** Above the map, pick how you want to add them:
-   - **✏️ Draw on the map:** use the tools on the map's left edge: 📍 a point, ▭ a box, or ⬠ your
-     catchment's outline. 🔍 searches for a place name; the coordinates under the mouse show in the
-     bottom-left corner.
-   - **📁 Upload a boundary file:** a zipped shapefile (or the .shp, .shx, .dbf and .prj parts
-     together), GeoJSON, GeoPackage or KML. Pick the column that holds the names, then press
-     **Add**. Each shape becomes one place.
-   - **📍 Type points or load a CSV:** type a name, latitude and longitude, or load a CSV of points
-     (latitude and longitude columns).
-   Every place appears in the **Places** list under the map, where you can rename or remove it.
-   The blue squares show the IMD grid cells that will be used (darker = more of the cell is inside).
-2. **Left panel:** pick the variables, the period (1991 to 2020, the last 10 years, the full record,
-   or **Choose dates**: exact days picked on a calendar, shown as dd/mm/yyyy), and any extra outputs. Rarely needed settings (rainfall date shift, "days since
-   rain", data folder) are under **Advanced options**. Nothing reloads while you change these.
-3. Press **Get the data**. The app says how many files it must download from IMD and roughly how long
-   it will take; files are saved and reused next time.
-4. **Results:** headline numbers for each site, then the sections Overview, Charts, Compare sites,
-   Rain indices, Trends, Design rainfall, Drought index, Map of grid cells and Report. Download the zip of CSV files or make the Excel workbook.
-
+The page reads from top to bottom in three steps, like SWAT Saathi and Know Your Catchment.
 New here? Press **✨ Try an example** at the top right.
 
-**Light or dark?** Use the **☀️ Light / 🌙 Dark / 💻 System** toggle at the top right (System follows
-your computer's setting). The choice is remembered on that browser. In dark mode the map starts on a
-dark base map too. The same choice is also in the **⋮** menu.
+**① Your places.** Choose one way to add them (you can mix them, and add as many as you like):
+- **✏️ Draw on the map:** the tools on the map's left edge add 📍 a point, ▭ a box or ⬠ your
+  catchment's outline. 🔍 searches for a place name; the coordinates under the mouse show at the
+  bottom left.
+- **📁 Upload a boundary file:** a zipped shapefile (or the .shp, .shx, .dbf and .prj parts
+  together), GeoJSON, GeoPackage or KML. Pick the column that holds the names, then press **Add**.
+  Each shape becomes one place.
+- **📍 Type points or a CSV:** type a name, latitude and longitude, or load a CSV of points.
+- **🏛️ Pick a state or district:** official Survey of India boundaries. Pick a state, then one or
+  more districts, or leave the districts empty for the whole state.
 
-The map shows India's boundary from the India country boundary shapefile (simplified for the web)
-and the IMD grid as faint lines. Switch between the rainfall grid (0.25°) and the temperature grid
-(1°), and between the light, dark, street and satellite base maps. Background map tiles come from third
-parties and may draw borders differently; the dark outline is the one to go by.
+Your places appear as labels under the map; **Rename or remove places** opens a small editor. The
+blue squares on the map are the IMD grid cells that will be used (darker = more of the cell is
+inside). **⚙️ Map settings** switches the grid shown (rainfall 0.25° or temperature 1°) and the
+base map (light, dark, street or satellite).
+
+**② What and when.**
+- **Purpose:** **Just the data** (daily data with monthly and yearly summaries; fastest) or **Data
+  + analysis** (adds trends, design rainfall, the drought index and the report). If you chose just
+  the data, you can still add the analysis later from the results, without downloading again.
+- **Variables:** rainfall, maximum and minimum temperature, and potential evaporation.
+- **Period:** the last 10 years, 1991 to 2020, the full record, or **Choose dates** on a calendar
+  (dd/mm/yyyy).
+- **More options:** extra files (every grid cell's daily values, the cut-out grid as NetCDF) and
+  rarely needed settings (rainfall date shift, "days since rain", data folder).
+
+A summary line shows exactly what will happen, for example "2 places · rainfall · 01/01/2016 to
+31/12/2025 · 10 yearly files to download, about 2 minutes". If something is missing it says what.
+Then press **Get the data**; a progress bar shows each stage and the time left.
+
+**③ Results.** The page scrolls here by itself. Headline numbers for each place, then the sections
+Overview, Charts, Compare sites, Rain indices, Trends, Design rainfall, Drought index, Map of grid
+cells and Report. Download the zip of CSV files or make the Excel workbook. **↑ Change your
+choices** takes you back to step ②.
+
+**Light or dark?** Use the **☀️ Light / 🌙 Dark / 💻 System** toggle at the top right (System follows
+your computer's setting). In dark mode the map starts on a dark base map too.
 
 ## How the numbers are worked out
 
@@ -157,6 +169,15 @@ tables = T.all_tables(res)             # summaries, rain indices, trends, cells
 open("results.zip", "wb").write(T.build_zip(res, tables))
 open("results.xlsx", "wb").write(T.build_excel(res, tables))
 ```
+
+## Boundaries
+
+State and district boundaries are from the Survey of India, as shared by the National Water
+Informatics Centre (NWIC). For the web they are simplified to about 500 m, which changes district
+areas by less than 0.3% (for example Dakshina Kannada: 4,869 km² in the official file, 4,859 km²
+here) and makes no practical difference to averages over IMD's 25 km grid cells. Three spelling
+slips in the file are corrected for display (Arunachal Pradesh, Andaman & Nicobar Islands, Dadra &
+Nagar Haveli and Daman & Diu).
 
 ## How to cite
 
