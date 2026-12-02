@@ -506,6 +506,10 @@ if submitted:
         n_files, secs = files_to_download(need, range(start_year, end_year + 1), data_dir, backup_dir)
         first_msg = (f"Downloading {n_files} yearly file(s) from IMD, {nice_time(secs)}. "
                      "They are saved for next time." if n_files else "All files are already saved. Reading them.")
+        if n_files > 40:
+            st.warning(f"This is a large download ({n_files} yearly files, {nice_time(secs)}). On the free "
+                       "online version it may run out of time or space; if it fails, try fewer years at a "
+                       "time, or run the app on your own computer (see the README).")
         bar = st.progress(0.0, text=first_msg)
         try:
             res = T.pull_data(sites, variables, start_year, end_year, data_dir,
@@ -679,8 +683,19 @@ def indices_tab(tables, site_names):
     site = a.selectbox("Site", site_names, key="ri_site")
     col = b.selectbox("Index", list(T.INDEX_INFO), key="ri_col")
     ri = ri_all[ri_all.Site == site]
-    st.altair_chart(C.index_bars(ri, col), width="stretch")
-    st.caption(T.INDEX_INFO[col] + " Years with any missing day are left out.")
+    vals = ri[col].dropna()
+    if vals.empty:
+        st.info("No value could be worked out: every year has missing days inside your dates.")
+    elif (vals == 0).all():
+        st.info(f"**0 in every year.** {T.INDEX_INFO[col]} None happened at {site} in this period, "
+                "so the chart has no bars.")
+    else:
+        st.altair_chart(C.index_bars(ri, col), width="stretch")
+    note = T.INDEX_INFO[col]
+    if (ri["Whole year"] == "No").any():
+        note += (" Lighter bars are part-years: only the days inside your chosen dates are counted, so "
+                 "compare them with each other, not with whole years.")
+    st.caption(note)
     show_table(ri.drop(columns="Site"))
 
 

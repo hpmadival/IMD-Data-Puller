@@ -120,7 +120,9 @@ parties and may draw borders differently; the dark outline is the one to go by.
   where Ra is the sun's radiation at the top of the atmosphere for that latitude and day.
   It uses temperature only, so treat it as an estimate.
 - **Rain indices:** rainy day 2.5 mm or more, heavy 64.5 mm or more, very heavy 115.6 mm or
-  more (IMD). Dry spell: days in a row under 1 mm; wet spell: 1 mm or more (ETCCDI).
+  more (IMD). Dry spell: days in a row under 1 mm; wet spell: 1 mm or more (ETCCDI). Each year is
+  counted over the days inside your chosen dates; the "Whole year" column (and lighter bars in the
+  chart) mark part-years, such as a single monsoon. Trends use whole years only.
 - **Trends:** Sen's slope is the median of the slopes between every pair of years, so one odd
   year cannot pull it much. A Mann-Kendall p-value below 0.05 is usually read as a clear
   trend. At least 8 years are needed.

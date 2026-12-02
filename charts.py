@@ -102,12 +102,13 @@ def anomaly(yt, col):
         word_dn = "Drier" if col == T.VARIABLES["rain"]["column"] else "Lower"
         d["Compared with average"] = np.where(d.Difference >= 0, word_up, word_dn)
         domain, colours = [word_up, word_dn], [BLUE, RED]
-    bars = alt.Chart(d).mark_bar(cornerRadiusEnd=3).encode(
+    d["Value"] = d[col]
+    bars = alt.Chart(d.drop(columns=[col])).mark_bar(cornerRadiusEnd=3).encode(
         x=alt.X("Year:O", title=None, axis=alt.Axis(labelAngle=0, labelOverlap=True)),
         y=alt.Y("Difference:Q", title=title),
         color=alt.Color("Compared with average:N", scale=alt.Scale(domain=domain, range=colours),
                         legend=alt.Legend(orient="top", title=None)),
-        tooltip=[alt.Tooltip("Year:O"), alt.Tooltip(f"{col}:Q", format=".1f"),
+        tooltip=[alt.Tooltip("Year:O"), alt.Tooltip("Value:Q", title=col, format=".1f"),
                  alt.Tooltip("Difference:Q", title=title, format=fmt)])
     zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(color=GREY).encode(y="y:Q")
     return (bars + zero).properties(height=300)
@@ -115,48 +116,56 @@ def anomaly(yt, col):
 
 def heatmap(mt, col):
     """Every month of every year as a coloured square."""
-    d = mt[["Year", "Month", col]].copy()
+    d = mt[["Year", "Month", col]].rename(columns={col: "Value"})
     d["Month name"] = [MONTHS[m - 1] for m in d.Month]
     ramp = ORANGE_RAMP if is_temperature(col) else BLUE_RAMP
     return alt.Chart(d).mark_rect(stroke="#80808040", strokeWidth=1).encode(
         x=alt.X("Year:O", title=None, axis=alt.Axis(labelAngle=0, labelOverlap=True)),
         y=alt.Y("Month name:O", sort=MONTHS, title=None),
-        color=alt.Color(f"{col}:Q", scale=alt.Scale(range=ramp), title=col,
+        color=alt.Color("Value:Q", scale=alt.Scale(range=ramp), title=col,
                         legend=alt.Legend(orient="right", gradientLength=200)),
         tooltip=[alt.Tooltip("Year:O"), alt.Tooltip("Month name:N", title="Month"),
-                 alt.Tooltip(f"{col}:Q", format=".1f")],
+                 alt.Tooltip("Value:Q", title=col, format=".1f")],
     ).properties(height=300)
 
 
 def average_year(mt, col):
     """The average of each calendar month."""
-    d = mt.groupby("Month")[col].mean().reset_index()
+    d = mt.groupby("Month")[col].mean().reset_index().rename(columns={col: "Value"})
     d["Month name"] = [MONTHS[m - 1] for m in d.Month]
+    title = f"Average {col[0].lower() + col[1:]}"
     return alt.Chart(d).mark_bar(color=BLUE, cornerRadiusEnd=3).encode(
         x=alt.X("Month name:O", sort=MONTHS, title=None, axis=alt.Axis(labelAngle=0)),
-        y=alt.Y(f"{col}:Q", title=f"Average {col[0].lower() + col[1:]}"),
-        tooltip=[alt.Tooltip("Month name:N", title="Month"), alt.Tooltip(f"{col}:Q", format=".1f")],
+        y=alt.Y("Value:Q", title=title),
+        tooltip=[alt.Tooltip("Month name:N", title="Month"), alt.Tooltip("Value:Q", title=title, format=".1f")],
     ).properties(height=300)
 
 
 def compare_sites(yearly_all, col, sites):
     """Yearly values of several sites on one chart (first 8 sites)."""
-    d = yearly_all[yearly_all.Site.isin(sites)][["Site", "Year", col]].dropna()
+    d = yearly_all[yearly_all.Site.isin(sites)][["Site", "Year", col]].dropna().rename(columns={col: "Value"})
     return alt.Chart(d).mark_line(strokeWidth=2, point=alt.OverlayMarkDef(size=36)).encode(
         x=alt.X("Year:O", title=None, axis=alt.Axis(labelAngle=0, labelOverlap=True)),
-        y=alt.Y(f"{col}:Q", scale=alt.Scale(zero=is_total(col))),
+        y=alt.Y("Value:Q", title=col, scale=alt.Scale(zero=is_total(col))),
         color=alt.Color("Site:N", scale=alt.Scale(domain=list(sites), range=SERIES[:len(sites)]),
                         legend=alt.Legend(orient="top", title=None)),
-        tooltip=[alt.Tooltip("Site:N"), alt.Tooltip("Year:O"), alt.Tooltip(f"{col}:Q", format=".1f")],
+        tooltip=[alt.Tooltip("Site:N"), alt.Tooltip("Year:O"), alt.Tooltip("Value:Q", title=col, format=".1f")],
     ).properties(height=340)
 
 
 def index_bars(ri, col):
-    d = ri[["Year", col]].dropna()
-    return alt.Chart(d).mark_bar(color=BLUE, cornerRadiusEnd=3).encode(
+    """One bar per year; part-years (only some days inside the chosen dates) are lighter."""
+    d = ri[["Year", col, "Whole year", "Period counted"]].dropna(subset=[col]).copy()
+    d = d.rename(columns={col: "Value"})   # names like "2.5 mm" contain a dot, which charts misread
+    d["Counted over"] = np.where(d["Whole year"] == "Yes", "Whole year", "Part of the year")
+    return alt.Chart(d).mark_bar(cornerRadiusEnd=3).encode(
         x=alt.X("Year:O", title=None, axis=alt.Axis(labelAngle=0, labelOverlap=True)),
-        y=alt.Y(f"{col}:Q"),
-        tooltip=[alt.Tooltip("Year:O"), alt.Tooltip(f"{col}:Q", format=".1f")],
+        y=alt.Y("Value:Q", title=col, scale=alt.Scale(domainMin=0, nice=True)),
+        color=alt.Color("Counted over:N", scale=alt.Scale(domain=["Whole year", "Part of the year"],
+                                                          range=[BLUE, BLUE_RAMP[1]]),
+                        legend=alt.Legend(orient="top", title=None)),
+        tooltip=[alt.Tooltip("Year:O"), alt.Tooltip("Value:Q", title=col, format=".1f"),
+                 alt.Tooltip("Period counted:N")],
     ).properties(height=300)
 
 
@@ -201,13 +210,15 @@ def spi_bars(spi_table, scale=3):
     d = spi_table.dropna(subset=[col]).copy()
     d["Month start"] = pd.to_datetime(dict(year=d.Year, month=d.Month, day=1))
     d["Compared with normal"] = np.where(d[col] >= 0, "Wetter", "Drier")
+    d = d[["Month start", "Compared with normal", col, f"{col} class"]].rename(
+        columns={col: "Value", f"{col} class": "Class"})
     bars = alt.Chart(d).mark_bar().encode(
         x=alt.X("Month start:T", title=None),
-        y=alt.Y(f"{col}:Q", title=f"{scale}-month SPI"),
+        y=alt.Y("Value:Q", title=f"{scale}-month SPI"),
         color=alt.Color("Compared with normal:N", scale=alt.Scale(domain=["Wetter", "Drier"], range=[BLUE, RED]),
                         legend=alt.Legend(orient="top", title=None)),
-        tooltip=[alt.Tooltip("Month start:T", format="%b %Y", title="Month"), alt.Tooltip(f"{col}:Q", format=".2f"),
-                 alt.Tooltip(f"{col} class:N", title="Class")])
+        tooltip=[alt.Tooltip("Month start:T", format="%b %Y", title="Month"),
+                 alt.Tooltip("Value:Q", title=f"{scale}-month SPI", format=".2f"), alt.Tooltip("Class:N")])
     rules = alt.Chart(pd.DataFrame({"y": [-2, -1.5, -1, 1, 1.5, 2]})).mark_rule(
         color=GREY, strokeDash=[2, 3], strokeWidth=0.8).encode(y="y:Q")
     zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(color=GREY).encode(y="y:Q")

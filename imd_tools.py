@@ -884,14 +884,24 @@ def _longest_run(mask):
 
 
 def rain_indices(df):
-    """Yearly rainfall indices for one site. A year with any missing day is left empty."""
+    """Yearly rainfall indices for one site.
+
+    Each year is counted over the days inside the chosen dates, so a part-year
+    (for example one monsoon) still gets its indices; the 'Whole year' column says
+    which rows cover a full calendar year. A year with any missing day inside the
+    chosen dates is left empty.
+    """
     col = VARIABLES["rain"]["column"]
     if col not in df:
         return pd.DataFrame()
     rows = []
     for year, s in df[col].groupby(df.index.year):
-        row = {"Year": year}
-        if s.isna().any() or len(s) < days_in_year(year):
+        whole = len(s) == days_in_year(year)
+        row = {"Year": year,
+               "Period counted": (f"01/01/{year} to 31/12/{year}" if whole else
+                                  f"{s.index[0]:%d/%m/%Y} to {s.index[-1]:%d/%m/%Y}"),
+               "Whole year": "Yes" if whole else "No"}
+        if s.isna().any() or len(s) == 0:
             row.update({k: np.nan for k in INDEX_INFO})
         else:
             v = s.values
@@ -902,7 +912,7 @@ def rain_indices(df):
                 "Heavy rain days (64.5 mm or more)": int(heavy.sum()),
                 "Very heavy rain days (115.6 mm or more)": int((v >= VERY_HEAVY_MM).sum()),
                 "Wettest day (mm)": round(float(v.max()), 1),
-                "Wettest 5 days (mm)": round(float(s.rolling(5).sum().max()), 1),
+                "Wettest 5 days (mm)": round(float(s.rolling(5).sum().max()), 1) if len(s) >= 5 else np.nan,
                 "Longest dry spell (days)": _longest_run(v < DRY_DAY_MM),
                 "Longest wet spell (days)": _longest_run(v >= DRY_DAY_MM),
                 "Rain from heavy days (%)": round(100 * v[heavy].sum() / total, 1) if total > 0 else np.nan,
@@ -944,6 +954,7 @@ def trend_table(res):
         yt = yearly_table(res.daily[s.name]).set_index("Year")
         ri = rain_indices(res.daily[s.name])
         if len(ri):
+            ri = ri[ri["Whole year"] == "Yes"].drop(columns=["Period counted", "Whole year"])
             yt = yt.join(ri.set_index("Year"))
         for col in yt.columns:
             slope, p = mann_kendall(yt[col].values)
@@ -1030,7 +1041,8 @@ amount of rain. 0 on a rainy day. Useful for picking dry-weather (recession) per
 Rain indices
   Rainy day: 2.5 mm or more (IMD). Heavy: 64.5 mm or more. Very heavy: 115.6 mm or more (IMD).
   Dry spell: days in a row with less than 1 mm. Wet spell: 1 mm or more (ETCCDI).
-  A year with any missing day is left empty.
+  Each year is counted over the days inside your chosen dates; the "Whole year" column
+  says which rows cover a full calendar year. A year with any missing day is left empty.
 
 Trends
   Sen's slope: the median of the slopes between every pair of years, so one odd

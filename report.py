@@ -224,6 +224,7 @@ def build_report(res, tables, site):
             mons = "Monsoon rainfall, June to September (mm)"
             share = 100 * full[mons].sum() / full[RAIN].sum()
             ri = T.rain_indices(df)
+            ri = ri[ri["Whole year"] == "Yes"] if len(ri) else ri
             rainy = ri["Rainy days (2.5 mm or more)"].mean() if len(ri) else np.nan
             text = (f"Over the {len(full)} complete years, {site} received on average {_num(mean)} mm of rain "
                     f"a year, of which {share:.0f}% fell in the monsoon months of June to September. "

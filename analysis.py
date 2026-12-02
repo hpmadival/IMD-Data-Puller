@@ -102,11 +102,13 @@ def design_rainfall(df, min_years=10):
 
     Returns (table, notes). The table has one row per duration and method.
     """
+    if RAIN not in df:
+        return pd.DataFrame(), ["Design rainfall needs Rainfall to be one of the variables."]
     am = annual_maxima(df)
     notes = []
     if len(am) < min_years:
-        return pd.DataFrame(), [f"Design rainfall needs at least {min_years} complete years "
-                                f"(this site has {len(am)})."]
+        return pd.DataFrame(), [f"Design rainfall needs at least {min_years} complete calendar years "
+                                f"(1 January to 31 December) without missing days; this period has {len(am)}."]
     if len(am) < 30:
         notes.append(f"Only {len(am)} complete years: the 50 and 100-year values are rough. "
                      "About 30 or more years are recommended.")
@@ -186,8 +188,8 @@ def spi(df, scales=SPI_SCALES, min_years=10):
     n_years = m.dropna().size / 12
     notes = []
     if n_years < min_years:
-        return pd.DataFrame(), [f"The drought index needs at least {min_years} years of complete months "
-                                f"(this site has about {n_years:.0f})."]
+        return pd.DataFrame(), [f"The drought index needs at least {min_years} years of complete months; "
+                                f"this period has about {n_years:.0f}. Choose a longer period, ideally 30 years or more."]
     if n_years < 30:
         notes.append(f"About {n_years:.0f} years of data: the index is more reliable with 30 or more years.")
     out = pd.DataFrame({"Year": m.index.year, "Month": m.index.month,
