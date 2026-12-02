@@ -48,7 +48,7 @@ st.markdown("""
 <style>
 footer {visibility: hidden; height: 0;}
 header[data-testid="stHeader"] {background: transparent;}
-.block-container {padding-top: 1.2rem; padding-bottom: 2rem; max-width: 1500px;}
+.block-container {padding-top: 3.6rem; padding-bottom: 2rem; max-width: 1500px;}
 div[data-testid="stMetric"] {background: rgba(42,120,214,0.07); border: 1px solid rgba(128,140,155,0.28);
                              border-radius: 10px;
                              padding: 10px 14px;}
@@ -171,6 +171,11 @@ def cells_geojson(sites, var):
     return {"type": "FeatureCollection", "features": feats}
 
 
+if ss.pop("just_pulled", False):
+    st.toast("Your data is ready. Download it from the box under **Get the data**, "
+             "or scroll down for charts and tables.", icon="✅", duration="long")
+
+
 # ---------------------------------------------------------------------------
 # "Try an example" (applied before the widgets are drawn)
 # ---------------------------------------------------------------------------
@@ -278,6 +283,25 @@ with panel:
                                      help="Where downloaded IMD files are kept and reused. Change it only "
                                           "to reuse IMD files you already have on this computer.")
         submitted = st.form_submit_button("Get the data", type="primary", width="stretch")
+
+    if ss.result:
+        res_ = ss.result["res"]
+        period_ = f"{res_.start_date:%d-%m-%Y} to {res_.end_date:%d-%m-%Y}"
+        with st.container(border=True):
+            st.markdown(f"**✅ Your data is ready**  \n{len(res_.sites)} place(s), "
+                        f"{res_.start_date:%d/%m/%Y} to {res_.end_date:%d/%m/%Y}")
+            st.download_button("⬇️ Download everything (zip of CSV files)", ss.result["zip"],
+                               file_name=f"IMD data {period_}.zip", mime="application/zip",
+                               type="primary", width="stretch", key="panel_zip")
+            if ss.result["excel"] is None:
+                if st.button("Make the Excel workbook", width="stretch", key="panel_make_excel"):
+                    with st.spinner("Making the Excel workbook"):
+                        ss.result["excel"] = T.build_excel(res_, ss.result["tables"])
+            if ss.result["excel"] is not None:
+                st.download_button("⬇️ Download the Excel workbook", ss.result["excel"],
+                                   file_name=f"IMD data {period_}.xlsx", width="stretch", key="panel_excel",
+                                   mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            st.markdown("[📊 See charts, tables and reports below ↓](#results)")
 
     saved = saved_counts(data_dir, backup_dir)
     st.caption("Years saved on this server: " +
@@ -523,6 +547,8 @@ if submitted:
             ss.result = {"res": res, "tables": tables, "zip": T.build_zip(res, tables), "excel": None}
             saved_counts.clear()
             bar.empty()
+            ss.just_pulled = True
+            st.rerun()
         except Exception as err:
             bar.empty()
             st.error(f"Something went wrong: {err}")
@@ -613,9 +639,14 @@ def overview_tab(res, tables, site_names):
                       file_name=f"{T.safe_file_name(site)} daily.csv", mime="text/csv", width="stretch")
     summary_cards(res, tables, site)
     st.write("**Daily data**")
-    show_table(res.daily[site].reset_index(), height=260)
+    daily = res.daily[site].reset_index()
+    daily["Date"] = daily["Date"].dt.strftime("%d/%m/%Y")
+    show_table(daily, height=260)
     st.write("**Summary of all sites**")
-    show_table(tables["Summary by site"])
+    summ = tables["Summary by site"].copy()
+    if "Area (km²)" in summ:
+        summ["Area (km²)"] = [("" if pd.isna(v) else f"{v:,.1f}") for v in summ["Area (km²)"]]
+    show_table(summ)
 
 
 def charts_tab(res, site_names):
@@ -836,7 +867,7 @@ def results_section():
     res, tables = ss.result["res"], ss.result["tables"]
     site_names = [s.name for s in res.sites]
     st.divider()
-    st.subheader("Results")
+    st.subheader("Results", anchor="results")
     st.caption(f"{len(res.sites)} site(s), {res.start_date:%d/%m/%Y} to {res.end_date:%d/%m/%Y}. "
                "These are for the settings used when you last pressed the button.")
     downloads_box(res, tables)
