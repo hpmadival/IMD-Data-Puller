@@ -80,12 +80,15 @@ and are reused next time, so each year is downloaded only once.
 The screen works like a Google Earth Engine app: the control panel on the left, the map on the right,
 and the results below.
 
-1. **Choose places on the map.** Use the tools on the map's left edge: 📍 a point, ▭ a box, or
-   ⬠ draw your catchment's outline. 🔍 searches for a place name. The coordinates under the mouse
-   show in the bottom-left corner. You can also:
-   - **upload a boundary file:** a zipped shapefile (or the .shp, .shx, .dbf and .prj parts together),
-     GeoJSON, GeoPackage or KML, then pick the column that holds the names;
-   - **type coordinates** or **load a CSV** of points (latitude and longitude columns).
+1. **Choose places.** Above the map, pick how you want to add them:
+   - **✏️ Draw on the map:** use the tools on the map's left edge: 📍 a point, ▭ a box, or ⬠ your
+     catchment's outline. 🔍 searches for a place name; the coordinates under the mouse show in the
+     bottom-left corner.
+   - **📁 Upload a boundary file:** a zipped shapefile (or the .shp, .shx, .dbf and .prj parts
+     together), GeoJSON, GeoPackage or KML. Pick the column that holds the names, then press
+     **Add**. Each shape becomes one place.
+   - **📍 Type points or load a CSV:** type a name, latitude and longitude, or load a CSV of points
+     (latitude and longitude columns).
    Every place appears in the **Places** list under the map, where you can rename or remove it.
    The blue squares show the IMD grid cells that will be used (darker = more of the cell is inside).
 2. **Left panel:** pick the variables, the period (1991 to 2020, the last 10 years, the full record,

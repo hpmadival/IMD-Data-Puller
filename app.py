@@ -368,9 +368,94 @@ def build_map(sites, grid_var, base):
     return m
 
 
+def upload_panel():
+    """Upload a shapefile, GeoJSON, GeoPackage or KML; each shape becomes a place."""
+    st.caption("Each shape in the file becomes one place, for example one catchment. Tip: zip the .shp, "
+               ".shx, .dbf and .prj files together and upload the zip.")
+    files = st.file_uploader(
+        "Zipped shapefile, or the .shp .shx .dbf .prj parts together, or GeoJSON / GeoPackage / KML",
+        accept_multiple_files=True, key="boundary_upload",
+        type=["zip", "shp", "shx", "dbf", "prj", "cpg", "geojson", "json", "gpkg", "kml"])
+    if files:
+        key = tuple((f.name, f.size) for f in files)
+        if ss.get("upload_key") != key:
+            try:
+                gdf, warns = T.read_boundary_files([(f.name, f.getvalue()) for f in files])
+                ss.upload = (gdf, warns, None)
+            except Exception as err:
+                ss.upload = (None, [], str(err))
+            ss.upload_key = key
+        gdf, warns, error = ss.upload
+        for w in warns:
+            st.warning(w)
+        if error:
+            st.error(error)
+        if gdf is not None:
+            cols = [c for c in gdf.columns if c != "geometry"]
+            guess = T.guess_name_column(gdf)
+            name_col = st.selectbox("Which column holds the names?", cols or ["(none)"],
+                                    index=cols.index(guess) if guess in cols else 0)
+            new_sites = T.sites_from_frame(gdf, name_col if cols else None)
+            done = ss.get("added_upload") == (ss.upload_key, name_col)
+            if done:
+                st.button(f"✓ Added {len(new_sites)} shape(s)", disabled=True,
+                          help="These are already in the Places list. Upload another file to add more.")
+            elif st.button(f"Add these {len(new_sites)} shape(s) to the map", type="primary"):
+                for s in new_sites:
+                    add_place(s.name, s.geometry)
+                ss.added_upload = (ss.upload_key, name_col)
+                ss.flash = f"Added {len(new_sites)} shape(s) from your file. They're on the map and in the Places list."
+                refresh_map_area()
+
+
+def points_panel():
+    """Type one point, or load many from a CSV file."""
+    c1, c2, c3, c4 = st.columns([1.3, 1, 1, 0.7])
+    pname = c1.text_input("Name", placeholder="e.g. Udupi")
+    plat = c2.number_input("Latitude", -90.0, 90.0, value=None, format="%.4f", placeholder="13.3409")
+    plon = c3.number_input("Longitude", -180.0, 180.0, value=None, format="%.4f", placeholder="74.7421")
+    c4.write("")
+    if c4.button("Add", width="stretch"):
+        if plat is None or plon is None:
+            st.warning("Type both a latitude and a longitude first.")
+        else:
+            add_place(pname.strip() or next_name("Point"), Point(plon, plat))
+            ss.flash = f"Added the point at {plat:.4f} N, {plon:.4f} E."
+            refresh_map_area()
+    pts_file = st.file_uploader("CSV with latitude and longitude columns (and ideally names)",
+                                type=["csv", "txt"], key="points_upload")
+    if pts_file is not None and ss.get("pts_file_key") != (pts_file.name, pts_file.size):
+        try:
+            table = T.points_from_table(pd.read_csv(pts_file))
+            for r in table.itertuples(index=False):
+                add_place(r.Name, Point(r.Longitude, r.Latitude))
+            ss.pts_file_key = (pts_file.name, pts_file.size)
+            ss.flash = f"Added {len(table)} point(s) from your CSV file."
+            refresh_map_area()
+        except Exception as err:
+            st.error(f"Could not read the points: {err}")
+
+
+ADD_MODES = ["✏️ Draw on the map", "📁 Upload a boundary file", "📍 Type points or load a CSV"]
+
+
 @st.fragment
 def map_section():
     sites = current_sites()
+    # How to add places: shown ABOVE the map so nobody misses the upload option
+    st.markdown("<div class='panel-title'>WHERE · choose how to add places</div>", unsafe_allow_html=True)
+    if "add_mode" not in ss:
+        ss.add_mode = ADD_MODES[0]
+    if ss.get("flash"):
+        st.success("✅ " + ss.pop("flash"))
+    mode = st.segmented_control("How to add places", ADD_MODES, key="add_mode", width="stretch",
+                                label_visibility="collapsed") or ADD_MODES[0]
+    if mode == ADD_MODES[1]:
+        with st.container(border=True):
+            upload_panel()
+    elif mode == ADD_MODES[2]:
+        with st.container(border=True):
+            points_panel()
     t1, t2 = st.columns([1, 1.3])
     grid_label = t1.radio("Grid", ["Rainfall grid (0.25°)", "Temperature grid (1°)"], horizontal=True,
                           key="grid_choice", label_visibility="collapsed")
@@ -379,10 +464,10 @@ def map_section():
         ss.base_choice = "Dark map" if dark_mode() else "Light map"
     base = t2.radio("Base map", bases, horizontal=True, key="base_choice", label_visibility="collapsed")
     grid_var = "rain" if grid_label.startswith("Rain") else "tmax"
-    if not sites:
+    if mode == ADD_MODES[0]:
         st.markdown("<div class='hint'>Use the tools on the map's left edge: 📍 a point, ▭ a box, or "
-                    "⬠ draw your catchment's outline. Search a place with 🔍. Or upload a boundary "
-                    "file or a list of points below.</div>", unsafe_allow_html=True)
+                    "⬠ draw your catchment's outline. Search a place with 🔍. To upload a shapefile "
+                    "or a list of points, pick an option above the map.</div>", unsafe_allow_html=True)
     out = st_folium(build_map(sites, grid_var, base), key=f"map_{ss.map_version}", height=560,
                     use_container_width=True, returned_objects=["last_active_drawing"])
     drawing = (out or {}).get("last_active_drawing")
@@ -427,56 +512,6 @@ def map_section():
             refresh_map_area()
 
     # --- other ways to add places ---
-    with st.expander("Upload a boundary file (shapefile, GeoJSON, GeoPackage or KML)"):
-        files = st.file_uploader(
-            "Zipped shapefile, or the .shp .shx .dbf .prj parts together, or GeoJSON / GeoPackage / KML",
-            accept_multiple_files=True, key="boundary_upload",
-            type=["zip", "shp", "shx", "dbf", "prj", "cpg", "geojson", "json", "gpkg", "kml"])
-        if files:
-            key = tuple((f.name, f.size) for f in files)
-            if ss.get("upload_key") != key:
-                try:
-                    gdf, warns = T.read_boundary_files([(f.name, f.getvalue()) for f in files])
-                    ss.upload = (gdf, warns, None)
-                except Exception as err:
-                    ss.upload = (None, [], str(err))
-                ss.upload_key = key
-            gdf, warns, error = ss.upload
-            for w in warns:
-                st.warning(w)
-            if error:
-                st.error(error)
-            if gdf is not None:
-                cols = [c for c in gdf.columns if c != "geometry"]
-                guess = T.guess_name_column(gdf)
-                name_col = st.selectbox("Which column holds the names?", cols or ["(none)"],
-                                        index=cols.index(guess) if guess in cols else 0)
-                new_sites = T.sites_from_frame(gdf, name_col if cols else None)
-                if st.button(f"Add these {len(new_sites)} shape(s) to the map", type="primary"):
-                    for s in new_sites:
-                        add_place(s.name, s.geometry)
-                    refresh_map_area()
-
-    with st.expander("Add points by typing coordinates, or from a CSV file"):
-        c1, c2, c3, c4 = st.columns([1.3, 1, 1, 0.7])
-        pname = c1.text_input("Name", placeholder="e.g. Udupi")
-        plat = c2.number_input("Latitude", -90.0, 90.0, value=None, format="%.4f", placeholder="13.3409")
-        plon = c3.number_input("Longitude", -180.0, 180.0, value=None, format="%.4f", placeholder="74.7421")
-        c4.write("")
-        if c4.button("Add", width="stretch") and plat is not None and plon is not None:
-            add_place(pname.strip() or next_name("Point"), Point(plon, plat))
-            refresh_map_area()
-        pts_file = st.file_uploader("CSV with latitude and longitude columns (and ideally names)",
-                                    type=["csv", "txt"], key="points_upload")
-        if pts_file is not None and ss.get("pts_file_key") != (pts_file.name, pts_file.size):
-            try:
-                table = T.points_from_table(pd.read_csv(pts_file))
-                for r in table.itertuples(index=False):
-                    add_place(r.Name, Point(r.Longitude, r.Latitude))
-                ss.pts_file_key = (pts_file.name, pts_file.size)
-                refresh_map_area()
-            except Exception as err:
-                st.error(f"Could not read the points: {err}")
 
 
 with mapcol:
